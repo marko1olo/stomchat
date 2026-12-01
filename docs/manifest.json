@@ -1,11 +1,12 @@
 {
-  "name": "StomChat Clinical Messenger",
+  "name": "StomChat — Клинический AI-консилиум (@docendo_bot)",
   "short_name": "StomChat",
-  "description": "Omnichannel Clinical Messaging & Telephony Console",
+  "description": "Telegram AI-ассистент и консилиум для врачей-стоматологов: 4-зонный анализ снимков (ОПТГ/КЛКТ/прицельные), расшифровка ГС и видео-кружков, калькуляторы анестезии и AAE, МИС 043/у, дайджесты.",
   "start_url": "./index.html",
+  "scope": "./",
   "display": "standalone",
-  "background_color": "#0f172a",
-  "theme_color": "#10b981",
+  "background_color": "#070c17",
+  "theme_color": "#0ea5e9",
   "icons": [
     {
       "src": "./favicon.svg",

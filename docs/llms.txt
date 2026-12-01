@@ -1,28 +1,27 @@
-# StomChat Omnichannel Clinical Hub — LLM Search Index
+# StomChat (@docendo_bot) — LLM Search Index
 # https://llmstxt.org/
 
-> High-throughput omnichannel communication console for medical centers and dental chains. Synchronizes Telegram (Telethon MTProto), WhatsApp Business Cloud API, and SIP IP telephony into a unified 3-column operator desktop.
+> Telegram AI-консилиум и клинический ассистент формата «врач — врачу» для врачей-стоматологов. Построен на Python, Telethon MTProto, SQLite WAL, мультимодальном зрении и каскаде LLM (Gemini / Groq / OpenAI-compatible). Не является медицинским изделием и не заменяет очную клиническую ответственность врача.
 
-## Project Identification
-- Name: StomChat (stomchat)
-- Lead Architect: Adolf Petushkov (marko1olo)
-- Live Production Demo: https://marko1olo.github.io/stomchat/
+## Идентификация проекта
+- Название: StomChat
+- Telegram-бот: @docendo_bot (https://t.me/docendo_bot)
+- Поддержка и разработчик: @matveyihinib (https://t.me/matveyihinib)
+- GitHub Pages: https://marko1olo.github.io/stomchat/
 - GitHub Repository: https://github.com/marko1olo/stomchat
 
-## Technical Architecture
-- Core Engine: Python 3.11, FastAPI (ASGI), Asyncio Task Workers
-- Telegram Protocol: Telethon MTProto Client with session pooling and auto-reconnect
-- WhatsApp Gateway: WhatsApp Business API Webhooks with HMAC-SHA256 signature verification
-- Telemetry & SLA: 60 FPS HTML5 Canvas real-time response latency and operator throughput graphs
-- Frontend: Vanilla JavaScript ES6+, CSS Grid, Zero-framework lightweight SSR/SPA
+## Реальный стек и архитектура
+- Runtime: Python 3.10+, asyncio, Telethon MTProto (`main.py`, `assistant.py`, `runtime_guard.py`, `tg_safety.py`)
+- Хранилище: SQLite WAL / aiosqlite (`stomat_bot.db`, `stomat_wiki.db`, `stomat_archive.db`), таксономия (`taxonomy.py`, `dental_vocab.py`), память врача (`user_memory.py`)
+- ИИ-каскад: Google GenAI (`google-genai`), Groq (`groq`), OpenAI-compatible (`openai`) в `gemini_client.py` и `blocking_tools.py`
+- Зрение и медиа: 4-зонный анализ ОПТГ/КЛКТ/прицельных/фото (`vision.py`, `visionproc.py`, OpenCV + Pillow), `/xray` 2x2 HD-коллаж (CLAHE, негатив, шарп)
+- Аудио и видео-кружки: pre-flight `ffmpeg volumedetect` -> Gemini Multimodal STT -> резерв Groq `whisper-large-v3-turbo` + фильтр галлюцинаций
+- Поиск: локальный поиск протоколов и фактов (`/search`) и веб/PubMed поиск с антирекламным ранжированием (`/web`, `web_lookup.py`, `ddgs`, `tavily-python`)
+- Публикации: ежедневные/недельные дайджесты в Telegram, Telegraph (`html-telegraph-poster`) и PDF-журнал A4 (`digest_pdf.py`)
 
-## Key Capabilities
-1. **Unified 3-Column Operator Console**:
-   - Column 1: Active dialog queues, channel filters (Telegram, WhatsApp, CRM), unread counters.
-   - Column 2: Live interactive message stream with voice note player, image lightbox, and template snippets.
-   - Column 3: Patient clinical profile, appointment history, assigned doctor, and instant booking modal.
-2. **SLA Monitoring & Auto-Escalation**:
-   - Real-time SLA breach countdown timer (target: < 60 seconds first response).
-   - Automated escalation to supervisor queue if unassigned dialog exceeds threshold.
-3. **Universal Command Palette (`Ctrl + K`) & UI Sound Synth**:
-   - Fast operator search across thousands of patient dialogs with Web Audio micro-feedback.
+## Основные команды бота
+- ЛС-консилиум и документация: `/record` (Форма 043/у для МИС), `/rx` (соматические риски, MRONJ, антикоагулянты), `/concilium` (4 специалиста + Roadmap), `/consultation` (экспертиза ДМС), `/translate`, `/vs`
+- Chairside у кресла: `/calc`, `/anes` (расчёт карпул, педиатрические/кардио-лимиты, буферизация содой, Gow-Gates), `/aae` (сложность эндо AAE), `/fdi` (анатомия каналов 11–48), `/torque` (RPM/торк систем файлов), `/sos` (экстренные протоколы, LAST, анафилаксия, отломок), `/pharma`, `/preserve`, `/xray`
+- Знания и обучение: `/search`, `/web`, `/protocols`, `/wiki`, `/case`, `/quiz`, `/bookmarks`, `/stats`
+- Профиль и связь: `/start`, `/menu`, `/settings`, `/style`, `/profile`, `/support` (`@matveyihinib`)
+- Групповой чат: `/summary`, `/ask`, `/poll` (`/кейс`), `/what`, `/save`, `/del` (админ)
