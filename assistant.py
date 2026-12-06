@@ -416,7 +416,7 @@ async def _safe_typing_action(client, chat_id):
         target_entity = chat_id
         try:
             if hasattr(client, "get_input_entity"):
-                target_entity = await client.get_input_entity(chat_id)
+                target_entity = await asyncio.wait_for(client.get_input_entity(chat_id), timeout=5.0)
         except Exception:
             target_entity = chat_id
 
@@ -433,7 +433,10 @@ async def _safe_typing_action(client, chat_id):
         from telethon.tl.types import SendMessageTypingAction
         while not stop_event.is_set():
             try:
-                await client(SetTypingRequest(target_entity, SendMessageTypingAction()))
+                await asyncio.wait_for(
+                    client(SetTypingRequest(target_entity, SendMessageTypingAction())),
+                    timeout=5.0,
+                )
             except Exception as loop_e:
                 logger.debug("Manual typing request failed for %s: %s", chat_id, loop_e)
             try:
@@ -544,10 +547,13 @@ class PmStatusTicker:
         if self.initial_delay == 0.0:
             first_text = self.initial_text or (self.stages[0] if self.stages else "⏳ <i>Обрабатываю запрос...</i>")
             try:
-                self.status_msg = await self.bot_client.send_message(
-                    entity=self.chat_id,
-                    message=first_text,
-                    parse_mode='html',
+                self.status_msg = await asyncio.wait_for(
+                    self.bot_client.send_message(
+                        entity=self.chat_id,
+                        message=first_text,
+                        parse_mode='html',
+                    ),
+                    timeout=15.0,
                 )
             except Exception as e:
                 if self.logger:
@@ -576,10 +582,13 @@ class PmStatusTicker:
 
                 first_text = self.initial_text or (self.stages[0] if self.stages else "⏳ <i>Обрабатываю запрос...</i>")
                 try:
-                    self.status_msg = await self.bot_client.send_message(
-                        entity=self.chat_id,
-                        message=first_text,
-                        parse_mode='html',
+                    self.status_msg = await asyncio.wait_for(
+                        self.bot_client.send_message(
+                            entity=self.chat_id,
+                            message=first_text,
+                            parse_mode='html',
+                        ),
+                        timeout=15.0,
                     )
                 except Exception as e:
                     if self.logger:
@@ -3887,7 +3896,7 @@ async def search_knowledge_corpus(keywords, query_text="", context_type="default
 
     try:
         loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(None, sync_search)
+        return await asyncio.wait_for(loop.run_in_executor(None, sync_search), timeout=25.0)
     except Exception as e:
         logger.error(f"Error in search_knowledge_corpus: {e}")
         return "", ""
@@ -4431,10 +4440,10 @@ VALIDATOR_REFERENCE_MAX_CHARS = _CORPUS_MAX_CHARS
 
 
 _META_DROP_RE = re.compile(r"""(?ix)
-    \b(?:как\s+указано|согласно|в\s+соответствии\s+с|следуя)\s+(?:в\s+)?(?:мо[емё]\w*|системн\w+|мастер[- ]|\s+)*(?:промпт\w*|системн\w+\s+инструкци\w*|правил\w*\s+(?:бота|чата|систем\w+|промпт\w*))\b|
+    \b(?:как\s+указано|согласно|в\s+соответствии\s+с|следуя)\s+(?:в\s+)?(?:(?:мо[емё]\w*|системн\w+|мастер[- ]?)\s+){0,4}(?:промпт\w*|системн\w+\s+инструкци\w*|правил\w*\s+(?:бота|чата|систем\w+|промпт\w*))\b|
     \b(?:мой|данный|системный|исходный)\s+промпт\b|
     \bмастер[- ]промпт\w*\b|
-    \bв\s+(?:(?:мо[емё]м|этом|системном)\s*)+промпте\b|
+    \bв\s+(?:(?:мо[емё]м|этом|системном)\s+){1,4}промпте\b|
     \b(?:не\s+отвечаю|не\s+могу\s+отвечать|не\s+имею\s+права\s+отвечать)\s+на\s+(?:посты|сообщения|фотограф\w*|картинк\w*|снимк\w*|запросы)|
     \b(?:фотограф\w*|картинк\w*|изображени\w*|снимок|пост|сообщение)\s+не\s+относится\s+к\s+(?:клиническ\w*|стоматологическ\w*)?\s*кейсу|
     \bданн(?:ое|ая|ый)\s+(?:фотограф\w*|картинк\w*|изображени\w*|снимок)\s+является\s+(?:бытов\w+|немедицинск\w+|неклиническ\w+)|
@@ -5037,7 +5046,10 @@ async def fetch_dynamic_chat_context(
                 )
                 if not row and event_client and event_chat_id:
                     try:
-                        tg_msg = await event_client.get_messages(event_chat_id, ids=curr_id)
+                        tg_msg = await asyncio.wait_for(
+                            event_client.get_messages(event_chat_id, ids=curr_id),
+                            timeout=10.0,
+                        )
                         if tg_msg:
                             s_sender = getattr(tg_msg, 'sender', None)
                             s_name = getattr(s_sender, 'first_name', '') or getattr(s_sender, 'title', '') or 'Участник'
@@ -14448,93 +14460,104 @@ async def handle_private_message(bot_client, event):
                 )
                 return
             keywords = extract_keywords(query_param)
-            protocol_results = []
-            wiki_facts = []
-
-            # 1. Поиск клинических протоколов (Gold EBM) с 1-тап форматированием для МИС
             bot_db_path = getattr(config, "DB_PATH", "stomat_bot.db") or "stomat_bot.db"
-            if keywords and bot_db_path and os.path.exists(bot_db_path):
-                try:
-                    with contextlib.closing(sqlite3.connect(f"file:{bot_db_path}?mode=ro", uri=True, timeout=10)) as conn:
-                        c = conn.cursor()
-                        for kw in keywords[:4]:
-                            w_title, p_title = like_any_case("title", kw)
-                            w_mat, p_mat = like_any_case("materials", kw)
-                            w_ind, p_ind = like_any_case("indication", kw)
-                            c.execute(
-                                f"SELECT id, title, category, indication, contraindications, steps_json, materials, key_nuances, author_doctor "
-                                f"FROM clinical_protocols WHERE {w_title} OR {w_mat} OR {w_ind} LIMIT 2",
-                                p_title + p_mat + p_ind
-                            )
-                            for proto_row in c.fetchall():
-                                proto_id, p_title_val, p_cat_val, p_ind_val, p_contra_val, p_steps_json, p_mat_val, p_nuances, p_author = proto_row
-                                title_esc = html.escape(str(p_title_val or "Клинический протокол"))
-                                cat_esc = html.escape(str(p_cat_val or "Общая стоматология"))
-                                proto_lines = [f"📋 <b>{title_esc}</b> (<i>{cat_esc}</i>)"]
-                                if p_ind_val:
-                                    proto_lines.append(f"💡 <b>Показания:</b> {html.escape(str(p_ind_val)[:180])}")
-                                if p_mat_val:
-                                    proto_lines.append(f"🧪 <b>Материалы:</b> {html.escape(str(p_mat_val)[:180])}")
-                                proto_steps = []
-                                if p_steps_json:
-                                    try:
-                                        s_data = json.loads(p_steps_json)
-                                        if isinstance(s_data, list):
-                                            for s_idx, s in enumerate(s_data, 1):
-                                                if isinstance(s, dict):
-                                                    s_name = s.get("name") or f"Этап {s.get('step', s_idx)}"
-                                                    s_desc = s.get("description", "")
-                                                    proto_steps.append(f"{s_idx}. {s_name}: {s_desc}")
-                                                elif isinstance(s, str):
-                                                    proto_steps.append(f"{s_idx}. {s}")
-                                    except Exception:
-                                        pass
-                                if proto_steps:
-                                    steps_esc = html.escape("\n".join(proto_steps[:5]))
-                                    proto_lines.append(f"📝 <b>Протокол для МИС (1 тап для копирования):</b>\n<code>{steps_esc}</code>")
-                                elif p_nuances:
-                                    nuances_esc = html.escape(str(p_nuances)[:250])
-                                    proto_lines.append(f"📝 <b>Клинический протокол для МИС:</b>\n<code>{nuances_esc}</code>")
-                                proto_formatted = "\n".join(proto_lines)
-                                if proto_formatted not in protocol_results:
-                                    protocol_results.append(proto_formatted)
-                                    if len(protocol_results) >= 2:
-                                        break
-                            if len(protocol_results) >= 2:
-                                break
-                except Exception as e:
-                    logger.error(f"Error direct searching clinical protocols: {e}")
 
-            # 2. Поиск по Базе Знаний (distilled_facts)
-            if os.path.exists("stomat_wiki.db") and keywords:
-                try:
-                    max_wiki_count = 2 if protocol_results else 4
-                    fact_char_limit = 260 if protocol_results else 380
-                    with contextlib.closing(sqlite3.connect("file:stomat_wiki.db?mode=ro", uri=True, timeout=10)) as conn:
-                        c = conn.cursor()
-                        for kw in keywords[:4]:
-                            _w, _p = like_any_case("content", kw)
-                            c.execute("SELECT category_code, content FROM distilled_facts "
-                                      f"WHERE {_w} LIMIT 4", _p)
-                            for row in c.fetchall():
-                                cat_code, content = row
-                                content_clean = re.sub(r'^\s*\[[\d\.,\s]+\]\s*', '', content).strip()
-                                if len(content_clean) > fact_char_limit:
-                                    content_clean = content_clean[:fact_char_limit].rstrip() + "..."
-                                content_esc = html.escape(content_clean)
-                                for k_word in keywords:
-                                    if len(k_word) >= 3:
-                                        kw_esc = html.escape(k_word)
-                                        content_esc = re.sub(f"(?i)({re.escape(kw_esc)})", r"<b>\1</b>", content_esc)
-                                fact = f"• {content_esc}"
-                                if fact not in wiki_facts:
-                                    wiki_facts.append(fact)
-                                    if len(wiki_facts) >= max_wiki_count:
-                                        break
-                            if len(wiki_facts) >= max_wiki_count:
-                                break
-                except Exception as e:
-                    logger.error(f"Error direct searching wiki: {e}")
+            def _sync_pm_search():
+                p_results = []
+                w_facts = []
+                if keywords and bot_db_path and os.path.exists(bot_db_path):
+                    try:
+                        with contextlib.closing(sqlite3.connect(f"file:{bot_db_path}?mode=ro", uri=True, timeout=10)) as conn:
+                            conn.execute("PRAGMA busy_timeout = 10000")
+                            c = conn.cursor()
+                            for kw in keywords[:4]:
+                                w_title, p_title = like_any_case("title", kw)
+                                w_mat, p_mat = like_any_case("materials", kw)
+                                w_ind, p_ind = like_any_case("indication", kw)
+                                c.execute(
+                                    f"SELECT id, title, category, indication, contraindications, steps_json, materials, key_nuances, author_doctor "
+                                    f"FROM clinical_protocols WHERE {w_title} OR {w_mat} OR {w_ind} LIMIT 2",
+                                    p_title + p_mat + p_ind
+                                )
+                                for proto_row in c.fetchall():
+                                    proto_id, p_title_val, p_cat_val, p_ind_val, p_contra_val, p_steps_json, p_mat_val, p_nuances, p_author = proto_row
+                                    title_esc = html.escape(str(p_title_val or "Клинический протокол"))
+                                    cat_esc = html.escape(str(p_cat_val or "Общая стоматология"))
+                                    proto_lines = [f"📋 <b>{title_esc}</b> (<i>{cat_esc}</i>)"]
+                                    if p_ind_val:
+                                        proto_lines.append(f"💡 <b>Показания:</b> {html.escape(str(p_ind_val)[:180])}")
+                                    if p_mat_val:
+                                        proto_lines.append(f"🧪 <b>Материалы:</b> {html.escape(str(p_mat_val)[:180])}")
+                                    proto_steps = []
+                                    if p_steps_json:
+                                        try:
+                                            s_data = json.loads(p_steps_json)
+                                            if isinstance(s_data, list):
+                                                for s_idx, s in enumerate(s_data, 1):
+                                                    if isinstance(s, dict):
+                                                        s_name = s.get("name") or f"Этап {s.get('step', s_idx)}"
+                                                        s_desc = s.get("description", "")
+                                                        proto_steps.append(f"{s_idx}. {s_name}: {s_desc}")
+                                                    elif isinstance(s, str):
+                                                        proto_steps.append(f"{s_idx}. {s}")
+                                        except Exception:
+                                            pass
+                                    if proto_steps:
+                                        steps_esc = html.escape("\n".join(proto_steps[:5]))
+                                        proto_lines.append(f"📝 <b>Протокол для МИС (1 тап для копирования):</b>\n<code>{steps_esc}</code>")
+                                    elif p_nuances:
+                                        nuances_esc = html.escape(str(p_nuances)[:250])
+                                        proto_lines.append(f"📝 <b>Клинический протокол для МИС:</b>\n<code>{nuances_esc}</code>")
+                                    proto_formatted = "\n".join(proto_lines)
+                                    if proto_formatted not in p_results:
+                                        p_results.append(proto_formatted)
+                                        if len(p_results) >= 2:
+                                            break
+                                if len(p_results) >= 2:
+                                    break
+                    except Exception as e:
+                        logger.error(f"Error direct searching clinical protocols: {e}")
+
+                if os.path.exists("stomat_wiki.db") and keywords:
+                    try:
+                        max_wiki_count = 2 if p_results else 4
+                        fact_char_limit = 260 if p_results else 380
+                        with contextlib.closing(sqlite3.connect("file:stomat_wiki.db?mode=ro", uri=True, timeout=10)) as conn:
+                            conn.execute("PRAGMA busy_timeout = 10000")
+                            c = conn.cursor()
+                            for kw in keywords[:4]:
+                                _w, _p = like_any_case("content", kw)
+                                c.execute("SELECT category_code, content FROM distilled_facts "
+                                          f"WHERE {_w} LIMIT 4", _p)
+                                for row in c.fetchall():
+                                    cat_code, content = row
+                                    content_clean = re.sub(r'^\s*\[[\d\.,\s]+\]\s*', '', content).strip()
+                                    if len(content_clean) > fact_char_limit:
+                                        content_clean = content_clean[:fact_char_limit].rstrip() + "..."
+                                    content_esc = html.escape(content_clean)
+                                    for k_word in keywords:
+                                        if len(k_word) >= 3:
+                                            kw_esc = html.escape(k_word)
+                                            content_esc = re.sub(f"(?i)({re.escape(kw_esc)})", r"<b>\1</b>", content_esc)
+                                    fact = f"• {content_esc}"
+                                    if fact not in w_facts:
+                                        w_facts.append(fact)
+                                        if len(w_facts) >= max_wiki_count:
+                                            break
+                                if len(w_facts) >= max_wiki_count:
+                                    break
+                    except Exception as e:
+                        logger.error(f"Error direct searching wiki: {e}")
+                return p_results, w_facts
+
+            try:
+                protocol_results, wiki_facts = await asyncio.wait_for(
+                    asyncio.to_thread(_sync_pm_search),
+                    timeout=15.0,
+                )
+            except Exception as search_err:
+                logger.warning("PM /search thread failed or timed out: %s", search_err)
+                protocol_results, wiki_facts = [], []
 
             if not protocol_results and not wiki_facts:
                 empty_search_msg = (
@@ -16949,11 +16972,14 @@ async def _execute_group_direct_ask(bot_client, event, question, chat_id, msg_id
             )
             if not parent_rows and hasattr(event, "client") and event.client:
                 try:
-                    parent_msg = await event.client.get_messages(chat_id, ids=reply_to_msg_id)
+                    parent_msg = await asyncio.wait_for(
+                        event.client.get_messages(chat_id, ids=reply_to_msg_id),
+                        timeout=10.0,
+                    )
                     if parent_msg:
                         p_name = "Коллега"
                         try:
-                            s = await parent_msg.get_sender()
+                            s = await asyncio.wait_for(parent_msg.get_sender(), timeout=5.0)
                             p_name = getattr(s, "first_name", "") or "Коллега"
                         except Exception as exc:
                             logger.debug("Failed to get parent_msg sender in dialogue: %s", exc)
@@ -17003,12 +17029,15 @@ async def _execute_group_direct_ask(bot_client, event, question, chat_id, msg_id
             )
             if not recent_rows and hasattr(event, "client") and event.client:
                 try:
-                    recent_fetch = await event.client.get_messages(chat_id, limit=30, max_id=msg_id)
+                    recent_fetch = await asyncio.wait_for(
+                        event.client.get_messages(chat_id, limit=30, max_id=msg_id),
+                        timeout=10.0,
+                    )
                     if recent_fetch:
                         for m in recent_fetch:
                             m_name = "Коллега"
                             try:
-                                ms = await m.get_sender()
+                                ms = await asyncio.wait_for(m.get_sender(), timeout=5.0)
                                 m_name = getattr(ms, "first_name", "") or "Коллега"
                             except Exception as exc:
                                 logger.debug("Failed to get recent_msg sender in dialogue: %s", exc)
@@ -17479,10 +17508,11 @@ async def _execute_group_direct_ask(bot_client, event, question, chat_id, msg_id
         # Супервизор догоняющего контекста и активной генерации
         restart_count = 0
         reply_text = None
+        gen_task = asyncio.create_task(_execute_single_generation(effective_question, multimodal_image_urls, target_media_desc))
+        session.set_current_task(gen_task)
+        wait_task = None
         try:
             while True:
-                gen_task = asyncio.create_task(_execute_single_generation(effective_question, multimodal_image_urls, target_media_desc))
-                session.set_current_task(gen_task)
                 wait_task = asyncio.create_task(session.wait_for_followup())
 
                 done, pending = await asyncio.wait(
@@ -17493,6 +17523,11 @@ async def _execute_group_direct_ask(bot_client, event, question, chat_id, msg_id
                 if gen_task in done:
                     wait_task.cancel()
                     try:
+                        await wait_task
+                    except (asyncio.CancelledError, Exception):
+                        pass
+                    wait_task = None
+                    try:
                         reply_text = gen_task.result()
                     except Exception as gen_err:
                         logger.exception("Error in group direct ask generation: %s", gen_err)
@@ -17502,6 +17537,7 @@ async def _execute_group_direct_ask(bot_client, event, question, chat_id, msg_id
                 # Догоняющее сообщение от автора пришло во время генерации!
                 followups = session.pop_unprocessed_followups()
                 if not followups:
+                    await asyncio.sleep(0.05)
                     continue
 
                 if restart_count >= inflight_triage.MAX_INFLIGHT_RESTARTS:
@@ -17577,7 +17613,13 @@ async def _execute_group_direct_ask(bot_client, event, question, chat_id, msg_id
 
                     restart_count += 1
                     logger.info("Restarting in-flight generation (#%d) with merged question: %r", restart_count, effective_question[:80])
+                    gen_task = asyncio.create_task(_execute_single_generation(effective_question, multimodal_image_urls, target_media_desc))
+                    session.set_current_task(gen_task)
         finally:
+            if wait_task and not wait_task.done():
+                wait_task.cancel()
+            if gen_task and not gen_task.done():
+                gen_task.cancel()
             session.mark_completed()
             await inflight_mgr.unregister_session(session)
 
@@ -18288,7 +18330,10 @@ async def wiki_subtopic_counts(cat_id):
         return result
 
     try:
-        counts = await asyncio.get_running_loop().run_in_executor(None, sync_count)
+        counts = await asyncio.wait_for(
+            asyncio.get_running_loop().run_in_executor(None, sync_count),
+            timeout=12.0,
+        )
     except Exception as exc:
         logger.warning("wiki counts failed cat=%s: %s", cat_id, exc)
         return {}
@@ -18381,7 +18426,10 @@ async def query_wiki_fact_page(subtopic_id, page_idx):
             return (row[0].strip() if row else None), total
 
     try:
-        fact, total = await asyncio.get_running_loop().run_in_executor(None, sync_query)
+        fact, total = await asyncio.wait_for(
+            asyncio.get_running_loop().run_in_executor(None, sync_query),
+            timeout=12.0,
+        )
     except Exception as e:
         logger.error(f"Error paging wiki subtopic {subtopic_id}: {e}")
         return await keyword_fallback()
@@ -18458,7 +18506,14 @@ async def query_wiki_subtopic(subtopic_id):
             logger.error(f"Error querying wiki subtopic: {e}")
         return facts
 
-    return await asyncio.get_running_loop().run_in_executor(None, _sync_query)
+    try:
+        return await asyncio.wait_for(
+            asyncio.get_running_loop().run_in_executor(None, _sync_query),
+            timeout=12.0,
+        )
+    except Exception as e:
+        logger.error(f"Error querying wiki subtopic {subtopic_id}: {e}")
+        return []
 
 
 async def query_random_wiki_fact():
@@ -18477,7 +18532,14 @@ async def query_random_wiki_fact():
             logger.error(f"Error querying random wiki fact: {e}")
             return None
 
-    return await asyncio.get_running_loop().run_in_executor(None, _sync_query)
+    try:
+        return await asyncio.wait_for(
+            asyncio.get_running_loop().run_in_executor(None, _sync_query),
+            timeout=12.0,
+        )
+    except Exception as e:
+        logger.error(f"Error querying random wiki fact: {e}")
+        return None
 
 
 async def edit_callback_message(bot_client, event, text, op, **kwargs):
@@ -21063,7 +21125,7 @@ async def handle_quiz_callback(bot_client, event):
     # Персистентная фиксация ответа в poll_storage для статистики и стрика врача
     try:
         import poll_storage
-        sender = await event.get_sender()
+        sender = await asyncio.wait_for(event.get_sender(), timeout=5.0)
         user_name = getattr(sender, "first_name", "Врач") or "Врач"
         await poll_storage.record_vote(
             poll_id=quiz_id,
@@ -21080,11 +21142,11 @@ async def handle_quiz_callback(bot_client, event):
     alert_text = f"{prefix}\n\n{explanation}"
     if len(alert_text) > 200:
         alert_text = alert_text[:197] + "..."
-    await event.answer(alert_text, alert=True)
+    await asyncio.wait_for(event.answer(alert_text, alert=True), timeout=8.0)
 
     # Update message text with stats
     try:
-        original_msg = await event.get_message()
+        original_msg = await asyncio.wait_for(event.get_message(), timeout=8.0)
         if original_msg and original_msg.message:
             lines = original_msg.message.split("\n")
             total_votes = sum(votes)
@@ -21600,8 +21662,11 @@ async def handle_xray_collage_callback(bot_client, event, data_str: str):
         import visiodent_enhancer
 
         os.makedirs(media_tools.MEDIA_TEMP_DIR, exist_ok=True)
-        temp_download = await target_msg.download_media(
-            file=os.path.join(media_tools.MEDIA_TEMP_DIR, f"xray_cb_{target_msg.id}_")
+        temp_download = await asyncio.wait_for(
+            target_msg.download_media(
+                file=os.path.join(media_tools.MEDIA_TEMP_DIR, f"xray_cb_{target_msg.id}_")
+            ),
+            timeout=30.0,
         )
         if not temp_download or not os.path.exists(temp_download):
             await bot_client.send_message(
@@ -21612,7 +21677,11 @@ async def handle_xray_collage_callback(bot_client, event, data_str: str):
             return
 
         try:
-            is_valid_img, rej_reason = visiodent_enhancer.validate_visiodent_candidate(temp_download, target_msg.message or "")
+            is_valid_img, rej_reason = await asyncio.to_thread(
+                visiodent_enhancer.validate_visiodent_candidate,
+                temp_download,
+                target_msg.message or "",
+            )
             if not is_valid_img:
                 await bot_client.send_message(
                     entity=chat_id,
@@ -21621,7 +21690,10 @@ async def handle_xray_collage_callback(bot_client, event, data_str: str):
                 )
                 return
 
-            collage_path, _ = visiodent_enhancer.generate_visiodent_collage(temp_download)
+            collage_path, _ = await asyncio.to_thread(
+                visiodent_enhancer.generate_visiodent_collage,
+                temp_download,
+            )
             if not collage_path or not os.path.exists(collage_path):
                 await bot_client.send_message(
                     entity=chat_id,
@@ -21715,15 +21787,22 @@ async def handle_group_xray(bot_client, event):
     os.makedirs(media_tools.MEDIA_TEMP_DIR, exist_ok=True)
     temp_download = None
     try:
-        temp_download = await target_msg.download_media(
-            file=os.path.join(media_tools.MEDIA_TEMP_DIR, f"xray_cmd_{target_msg.id}_")
+        temp_download = await asyncio.wait_for(
+            target_msg.download_media(
+                file=os.path.join(media_tools.MEDIA_TEMP_DIR, f"xray_cmd_{target_msg.id}_")
+            ),
+            timeout=30.0,
         )
         if not temp_download or not os.path.exists(temp_download):
             if status_msg:
                 await bot_client.edit_message(chat_id, status_msg.id, "❌ <i>Не удалось загрузить снимок.</i>", parse_mode="html")
             return
 
-        is_valid_img, rej_reason = visiodent_enhancer.validate_visiodent_candidate(temp_download, target_msg.message or "")
+        is_valid_img, rej_reason = await asyncio.to_thread(
+            visiodent_enhancer.validate_visiodent_candidate,
+            temp_download,
+            target_msg.message or "",
+        )
         if not is_valid_img:
             if status_msg:
                 await bot_client.edit_message(
@@ -21944,7 +22023,7 @@ async def check_and_send_group_activity_pings(bot_client):
             return
 
         # --- 1. Bootstrap: завести записи для активных ЛС-собеседников ---
-        active_ids = await database.get_active_pm_users(days_limit=30)
+        active_ids = await asyncio.wait_for(database.get_active_pm_users(days_limit=30), timeout=15.0)
         state = load_state()
         pings = state.setdefault("pm_pings", {})
         changed = False
@@ -21958,11 +22037,21 @@ async def check_and_send_group_activity_pings(bot_client):
             save_state(state)
 
         # --- 2. LLM: проверяем, есть ли горячая тема в чате ---
-        recent_msgs = await database.get_last_n_messages(limit=25)
+        recent_msgs = await asyncio.wait_for(database.get_last_n_messages(limit=25), timeout=15.0)
         text_msgs = [m for m in recent_msgs if (m[3] or "").strip() and int(m[0] or 0) < 90000000]
         if len(text_msgs) < 5:
             logger.debug("Group ping: not enough recent messages (%d < 5), skipping.", len(text_msgs))
             return
+
+        # Не сжигать квоту LLM каждые 15 минут на позавчерашней переписке при тихом чате
+        dated_msgs = [m for m in text_msgs if len(m) > 5 and m[5]]
+        if dated_msgs:
+            is_recent_fn = getattr(group_pm_linker, "_is_recent_group_message", None)
+            if callable(is_recent_fn):
+                fresh_count = sum(1 for m in dated_msgs if is_recent_fn(m[5], now, max_hours=12.0))
+                if fresh_count < 2:
+                    logger.debug("Group ping: no fresh discussion in last 12h (%d fresh), skipping LLM.", fresh_count)
+                    return
 
         chat_sample = "\n".join(f"{m[1] or 'Врач'}: {(m[3] or '').strip()[:200]}" for m in text_msgs[-20:])
         status_ctx = {"kind": "group_ping_hot_check"}
@@ -22013,7 +22102,7 @@ async def check_and_send_group_activity_pings(bot_client):
                     disp_kwargs["chat_id"] = getattr(config, "SOURCE_CHAT_ID", None)
                 disp_res = dispute_fn(bot_client, **disp_kwargs)
                 if inspect.isawaitable(disp_res):
-                    await disp_res
+                    await asyncio.wait_for(disp_res, timeout=180.0)
             except Exception as disp_err:
                 logger.warning("Group dispute/highlight pings failed: %s", disp_err)
 
@@ -22090,8 +22179,11 @@ async def check_and_send_group_activity_pings(bot_client):
                 if is_real_tg:
                     entry_bot_id = pings.get(chat_id_str, {}).get("bot_id")
                     if entry_bot_id is None:
-                        await bot_client.get_input_entity(chat_id)
-                await bot_client.send_message(chat_id, text, buttons=ping_buttons, parse_mode='html')
+                        await asyncio.wait_for(bot_client.get_input_entity(chat_id), timeout=10.0)
+                await asyncio.wait_for(
+                    bot_client.send_message(chat_id, text, buttons=ping_buttons, parse_mode='html'),
+                    timeout=20.0,
+                )
                 _cur_unanswered = pings.get(chat_id_str, {}).get("unanswered_group_pings", 0)
                 commit_kwargs = {
                     "last_group_ping": now.isoformat(),

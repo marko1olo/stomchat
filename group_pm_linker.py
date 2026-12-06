@@ -281,7 +281,7 @@ async def resolve_user_id_by_username(username: str) -> Optional[int]:
 
     # Ищем в базе данных
     try:
-        uid = await database.find_user_id_by_username(clean_u)
+        uid = await asyncio.wait_for(database.find_user_id_by_username(clean_u), timeout=10.0)
         if uid and uid > 0:
             _USERNAME_ID_CACHE[clean_u] = uid
             return uid
@@ -615,7 +615,7 @@ async def process_group_message_for_pm_pings(bot_client, event) -> Optional[Dict
         # Сбор данных отправителя
         sender_name = "Коллега"
         try:
-            sender = await event.get_sender()
+            sender = await asyncio.wait_for(event.get_sender(), timeout=5.0)
             if sender:
                 first = getattr(sender, "first_name", "") or ""
                 last = getattr(sender, "last_name", "") or ""
@@ -648,7 +648,10 @@ async def process_group_message_for_pm_pings(bot_client, event) -> Optional[Dict
 
             if not parent_author and hasattr(event, "client") and event.client:
                 try:
-                    parent_msg = await event.client.get_messages(chat_id, ids=reply_to_msg_id)
+                    parent_msg = await asyncio.wait_for(
+                        event.client.get_messages(chat_id, ids=reply_to_msg_id),
+                        timeout=8.0,
+                    )
                     if parent_msg:
                         parent_author = {
                             "sender_id": getattr(parent_msg, "sender_id", None),
@@ -1195,7 +1198,7 @@ async def _run_dispute_triage(
     )
     status_ctx = {"kind": "pm_ping_triage", "thinking_level": "LOW"}
     try:
-        resp, err = await llm_fn(prompt, status_ctx, timeout=30.0)
+        resp, err = await asyncio.wait_for(llm_fn(prompt, status_ctx, timeout=30.0), timeout=40.0)
     except Exception as exc:
         logger.warning("Dispute triage LLM failed: %s", exc)
         return None
@@ -1318,7 +1321,7 @@ async def _generate_dispute_commentary(
 
     status_ctx = {"kind": "pm_ping", "chat_id": sample_uid, "thinking_level": "MEDIUM"}
     try:
-        resp, err = await llm_fn(prompt, status_ctx, timeout=45.0)
+        resp, err = await asyncio.wait_for(llm_fn(prompt, status_ctx, timeout=45.0), timeout=60.0)
     except Exception as exc:
         logger.warning("Dispute commentary LLM failed: %s", exc)
         return None
@@ -1357,7 +1360,7 @@ async def _generate_highlight_teaser(
 
     status_ctx = {"kind": "pm_ping", "chat_id": sample_uid, "thinking_level": "LOW"}
     try:
-        resp, err = await llm_fn(prompt, status_ctx, timeout=35.0)
+        resp, err = await asyncio.wait_for(llm_fn(prompt, status_ctx, timeout=35.0), timeout=50.0)
     except Exception as exc:
         logger.warning("Highlight teaser LLM failed: %s", exc)
         return None
@@ -1453,7 +1456,11 @@ async def _select_highlight_peers(
         pass
 
     eligible_ids: List[int] = []
+    precheck_count = 0
+    precheck_deadline = time.monotonic() + 45.0
     for uid in sorted(candidate_pool):
+        if precheck_count >= 30 or time.monotonic() >= precheck_deadline:
+            break
         info = pings.get(str(uid), {})
         if not isinstance(info, dict):
             info = {}
@@ -1484,6 +1491,7 @@ async def _select_highlight_peers(
         except Exception:
             pass
 
+        precheck_count += 1
         if not await _precheck_tg_entity_reachable(bot_client, uid):
             continue
 
