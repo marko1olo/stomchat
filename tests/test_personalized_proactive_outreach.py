@@ -855,6 +855,33 @@ class TestPersonalizedProactiveOutreach(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(ok2)
         self.assertIn("recent_last_group_ping", reason2)
 
+    def test_episode_gap_prevents_old_ulcer_mixing_with_new_xray_and_validates_html_style(self):
+        """Пауза >6ч изолирует старый кейс от нового снимка; _validate_outreach_text чистит <p> и режет 'я бы'/чушь."""
+        mixed_msgs = [
+            {
+                "sender_name": "User",
+                "date": "2026-12-03 18:37:37",
+                "text": "На боковой поверхности языка язва слизистой полости рта.",
+            },
+            {
+                "sender_name": "User",
+                "date": "2026-12-09 12:37:33",
+                "text": "Чем лучше закрыть перфорацию корня 3.6?",
+            },
+        ]
+        prof = extract_clinician_outreach_profile(1585054298, recent_messages=mixed_msgs)
+        self.assertTrue(prof.has_open_case)
+        self.assertIn("перфорацию", prof.open_case_context)
+        self.assertNotIn("язва", prof.open_case_context)
+
+        sanitized = proactive_outreach._validate_outreach_text("<p>По 3.6: проверь герметичность MTA и контроль через неделю.</p>")
+        self.assertIsNotNone(sanitized)
+        self.assertNotIn("<p>", sanitized)
+        self.assertNotIn("</p>", sanitized)
+        self.assertIsNone(proactive_outreach._validate_outreach_text("Я бы сразу взял биокерамический сеял для этого канала."))
+        self.assertIsNone(proactive_outreach._validate_outreach_text("Протаскивание канала в диапазоне 0,04–0,06 мм³ даёт результат."))
+        self.assertIsNone(proactive_outreach._validate_outreach_text("Уточни профиль прорезинения мягких тканей перед коронкой."))
+
 
 if __name__ == "__main__":
     unittest.main()

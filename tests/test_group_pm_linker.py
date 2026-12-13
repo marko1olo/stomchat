@@ -812,6 +812,15 @@ class TestDisputeAndHighlightPings(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(group_pm_linker.is_user_temporarily_unreachable(998877))
         clear_unreachable_user(998877)
 
+    def test_validate_linker_text_strips_p_tags_and_blocks_hallucinations(self):
+        """_validate_linker_text конвертирует <p> в валидный Telegram HTML и отсекает 'я бы'/артефакты."""
+        clean = group_pm_linker._validate_linker_text("<p>Привет! В чате разбирают <b>обтурацию 3.6</b> и выбор силера.</p>")
+        self.assertIsNotNone(clean)
+        self.assertNotIn("<p>", clean)
+        self.assertIn("<b>обтурацию 3.6</b>", clean)
+        self.assertIsNone(group_pm_linker._validate_linker_text("<p>Коллега, файлы кросса и биокерамический сеял тут лучше всех.</p>"))
+        self.assertIsNone(group_pm_linker._validate_linker_text("Я бы закрывал перфорацию без изоляции сразу цементом."))
+
 
 if __name__ == "__main__":
     unittest.main()
