@@ -1,10 +1,8 @@
 """Behavioral tests for daily ZIP DB backup delivery, admin config, and /backup command."""
 import json
-import os
 import sqlite3
-import tempfile
 import zipfile
-from datetime import date, datetime, timezone
+from datetime import date
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 

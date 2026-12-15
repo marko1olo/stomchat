@@ -29,15 +29,15 @@ import shutil
 import sys
 import tempfile
 import unittest
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
-import assistant
-import proactive_outreach
-from proactive_outreach import (
+import assistant  # noqa: E402
+import proactive_outreach  # noqa: E402
+from proactive_outreach import (  # noqa: E402
     ClinicianOutreachProfile,
     can_send_proactive_outreach,
     extract_clinician_outreach_profile,
@@ -832,7 +832,7 @@ class TestPersonalizedProactiveOutreach(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(bool(msg_502["buttons"]))
 
     def test_classify_specialty_tags_and_cross_cooldown(self):
-        """Проверка classify_specialty_tags и 48ч кросс-кулдауна после группового/спорного пинга."""
+        """Проверка classify_specialty_tags и разделения кулдаунов: dispute (48ч) блокирует, highlight (last_group_ping) не душит."""
         tags = proactive_outreach.classify_specialty_tags("Перелечивание 4.6 с МТА и BOPT коронкой")
         self.assertIn("эндодонтия", tags)
         self.assertIn("ортопедия", tags)
@@ -852,8 +852,80 @@ class TestPersonalizedProactiveOutreach(unittest.IsolatedAsyncioTestCase):
             "last_group_ping": (now - timedelta(hours=20)).isoformat(),
         }
         ok2, reason2 = can_send_proactive_outreach(902, entry_group, now=now)
-        self.assertFalse(ok2)
-        self.assertIn("recent_last_group_ping", reason2)
+        self.assertTrue(ok2)
+        self.assertEqual(reason2, "eligible")
+
+    async def test_flood_wait_uses_tg_safety_and_does_not_penalize_ping_failures(self):
+        """FloodWaitError через tg_safety.send_message НЕ увеличивает ping_failures и прерывает цикл."""
+        import tg_safety
+
+        now = datetime(2026, 12, 1, 14, 0, 0)
+        uid = 99101
+        state = {
+            "pm_pings": {
+                str(uid): {
+                    "last_activity": (now - timedelta(days=3)).isoformat(),
+                    "bot_id": 7971556097,
+                    "ping_failures": 0,
+                }
+            }
+        }
+
+        class FloodWaitError(Exception):
+            def __init__(self, seconds=60):
+                self.seconds = seconds
+                super().__init__(f"A wait of {seconds} seconds is required")
+
+        class FloodBotClient:
+            async def get_input_entity(self, chat_id):
+                return chat_id
+
+            async def send_message(self, entity=None, message=None, **kw):
+                raise FloodWaitError(seconds=60)
+
+        async def fake_get_memory(_uid):
+            return {
+                "specialty": "Эндодонтист",
+                "clinical_summary": "Кейс по зубу 3.6 с BioRoot RCS.",
+                "facts_json": json.dumps(["Использует BioRoot RCS"]),
+            }
+
+        async def fake_get_last_pm(_uid, limit=10):
+            return [{
+                "sender_name": "User",
+                "text": "Пациент с болью в зубе 3.6, оставил кальций.",
+                "date": (now - timedelta(days=2)).strftime("%Y-%m-%d %H:%M:%S"),
+            }]
+
+        async def fake_llm(prompt, ctx, timeout=25.0):
+            return _DummyResp("По 3.6 с кальцием — если перкуссия спокойна, перед постоянной обтурацией стоит тщательно отмыть канал с ЭДТА."), None
+
+        commit_calls = []
+
+        def track_commit(cid, **kwargs):
+            commit_calls.append((cid, kwargs))
+
+        try:
+            with patch("assistant.load_state", return_value=state), \
+                 patch("assistant.commit_pm_ping", side_effect=track_commit), \
+                 patch("assistant.get_msk_now", return_value=now), \
+                 patch("assistant.is_ping_quiet_hours", return_value=False), \
+                 patch("assistant.is_pm_ping_work_hours", return_value=True), \
+                 patch("config.ENABLE_PM_PROACTIVE_PINGS", True), \
+                 patch("config.BOT_ID", 7971556097), \
+                 patch("proactive_outreach.generate_gemini_text_async", side_effect=fake_llm), \
+                 patch("user_memory.get_clinician_memory", side_effect=fake_get_memory), \
+                 patch("database.get_user_profile", AsyncMock(return_value={})), \
+                 patch("database.get_last_pm_messages", side_effect=fake_get_last_pm), \
+                 patch("database.get_messages_for_period", AsyncMock(return_value=[])), \
+                 patch("database.save_pm_message", AsyncMock()), \
+                 patch("database.get_user_interactive_state", AsyncMock(return_value=None)):
+                sent_count = await check_and_send_personalized_outreach(FloodBotClient())
+        finally:
+            tg_safety._DEFAULT_COOLDOWN._until.pop(uid, None)
+
+        self.assertEqual(sent_count, 0)
+        self.assertFalse(any("ping_failures" in kw for _, kw in commit_calls))
 
     def test_episode_gap_prevents_old_ulcer_mixing_with_new_xray_and_validates_html_style(self):
         """Пауза >6ч изолирует старый кейс от нового снимка; _validate_outreach_text чистит <p> и режет 'я бы'/чушь."""

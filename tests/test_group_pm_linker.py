@@ -13,7 +13,6 @@ tests/test_group_pm_linker.py — Комплексный аудит и вери�
    тихие часы, обработка блокировок).
 """
 
-import asyncio
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -28,11 +27,11 @@ ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
-import assistant
-import config
-import database
-import group_pm_linker
-from group_pm_linker import (
+import assistant  # noqa: E402
+import config  # noqa: E402
+import database  # noqa: E402
+import group_pm_linker  # noqa: E402
+from group_pm_linker import (  # noqa: E402
     format_group_message_link,
     clean_snippet,
     extract_mentions,
@@ -820,6 +819,131 @@ class TestDisputeAndHighlightPings(unittest.IsolatedAsyncioTestCase):
         self.assertIn("<b>обтурацию 3.6</b>", clean)
         self.assertIsNone(group_pm_linker._validate_linker_text("<p>Коллега, файлы кросса и биокерамический сеял тут лучше всех.</p>"))
         self.assertIsNone(group_pm_linker._validate_linker_text("Я бы закрывал перфорацию без изоляции сразу цементом."))
+
+    async def test_is_eligible_recipient_fails_closed_on_db_error(self):
+        """При сбое database.is_known_pm_user возвращается False (fail-closed), а не True."""
+        with patch("assistant.load_state", return_value={"pm_pings": {"555": {"bot_id": 7971556097}}}), \
+             patch("config.BOT_ID", 7971556097), \
+             patch("group_pm_linker.database.is_known_pm_user", AsyncMock(side_effect=RuntimeError("db locked"))):
+            ok = await is_eligible_recipient(555, bot_client=None)
+        self.assertFalse(ok)
+
+    async def test_highlight_excludes_start_only_users_and_fixes_utc_12h_window(self):
+        """
+        _select_highlight_peers:
+        - Исключает пустых /start-пользователей (только Assistant/заглушка специализации).
+        - Учитывает UTC в pm_messages.date (10ч назад по UTC при MSK=UTC+3 блокируется 12ч защитой, 13ч назад — проходит).
+        """
+        now_msk = datetime(2026, 12, 15, 14, 0, 0)
+        now_utc = now_msk - timedelta(hours=3)
+        pings = {
+            "601": {"bot_id": 7971556097, "last_activity": (now_msk - timedelta(days=2)).isoformat()},
+            "602": {"bot_id": 7971556097, "last_activity": (now_msk - timedelta(days=2)).isoformat()},
+            "603": {"bot_id": 7971556097, "last_activity": (now_msk - timedelta(days=2)).isoformat()},
+        }
+
+        async def fake_last_pm(uid, limit=10):
+            if uid == 601:
+                return [{"sender_name": "Assistant", "text": "Старый тизер", "date": (now_utc - timedelta(days=2)).strftime("%Y-%m-%d %H:%M:%S")}]
+            if uid == 602:
+                return [{"sender_name": "User", "text": "Кейс по каналу 4.6", "date": (now_utc - timedelta(hours=10)).strftime("%Y-%m-%d %H:%M:%S")}]
+            if uid == 603:
+                return [{"sender_name": "User", "text": "Кейс по каналу 3.6", "date": (now_utc - timedelta(hours=13)).strftime("%Y-%m-%d %H:%M:%S")}]
+            return []
+
+        memories = {
+            601: {"specialty": "Ортопед", "clinical_summary": "Специализация: Ортопед.", "facts_json": "[]"},
+            602: {"specialty": "Эндодонтист", "clinical_summary": "Кейс 4.6"},
+            603: {"specialty": "Эндодонтист", "clinical_summary": "Кейс 3.6"},
+        }
+
+        with patch.object(group_pm_linker.database, "get_active_pm_users", AsyncMock(return_value=[601, 602, 603])), \
+             patch.object(group_pm_linker, "_check_recipient_eligible", AsyncMock(return_value=True)), \
+             patch.object(group_pm_linker.database, "get_user_interactive_state", AsyncMock(return_value=None)), \
+             patch.object(group_pm_linker.database, "get_last_pm_messages", side_effect=fake_last_pm), \
+             patch.object(group_pm_linker, "_precheck_tg_entity_reachable", AsyncMock(return_value=True)), \
+             patch.object(group_pm_linker.database, "get_users_memory_batch", AsyncMock(return_value=memories)):
+            selected = await group_pm_linker._select_highlight_peers(
+                MagicMock(), pings, exclude_ids=set(), discussion_tags=["эндодонтия"], now_msk=now_msk, max_recipients=5
+            )
+        self.assertNotIn(601, selected)
+        self.assertNotIn(602, selected)
+        self.assertIn(603, selected)
+
+    async def test_highlight_wave_8h_cooldown_and_rephrased_topic_dedup(self):
+        """
+        1) _topics_similar ловит переформулированные дубли одного и того же обсуждения за день.
+        2) Чат-уровневый 8ч кулдаун Механики Б не даёт слать вторую волну тизеров раньше 8ч даже по новой теме.
+        """
+        self.assertTrue(
+            group_pm_linker._topics_similar(
+                "выбор клампов для коффердама и протоколы протезирования на балках",
+                "Выбор клампов для коффердама и стоимость расходников для аттачменов",
+            )
+        )
+        self.assertTrue(
+            group_pm_linker._topics_similar(
+                "Протокол латеральной компакции: калибровка мастер-штифта и борьба с порами",
+                "Выбор конусности мастер-штифта и протоколы латеральной компакции",
+            )
+        )
+        self.assertTrue(
+            group_pm_linker._topics_similar(
+                "Профессиональное выгорание и разбор клинических неудач в эндодонтии",
+                "Кризис профессиональной самооценки и выгорание в эндодонтии",
+            )
+        )
+
+        await database.init_db()
+        now_msk = datetime(2026, 12, 20, 14, 0, 0)
+        now_aware = now_msk.replace(tzinfo=timezone(timedelta(hours=3)))
+        await database.save_pm_message(701, "User", "Кейс по МТА")
+        await database.save_user_memory(701, specialty="Эндодонтист", clinical_summary="Перелечивание 4.6")
+        await database.save_message(9001, 111, "Д-р А", None, "Разбор перфорации 4.6 и закрытие МТА", now_aware - timedelta(minutes=25))
+        await database.save_message(9002, 112, "Д-р Б", None, "Лучше использовать биокерамику или МТА при экссудате?", now_aware - timedelta(minutes=15), reply_to_msg_id=9001)
+        await database.save_message(9003, 111, "Д-р А", None, "Да, сначала гемостаз, затем МТА.", now_aware - timedelta(minutes=10), reply_to_msg_id=9002)
+
+        self._write_state({
+            "pm_pings": {
+                "701": {"bot_id": 7971556097, "last_activity": (now_msk - timedelta(days=3)).isoformat()},
+                "702": {"bot_id": 7971556097, "last_activity": (now_msk - timedelta(days=3)).isoformat()},
+            },
+            "last_highlight_wave_ts": (now_msk - timedelta(hours=2)).isoformat(),
+        })
+        await database.save_pm_message(702, "User", "Кейс по эндодонтии")
+        await database.save_user_memory(702, specialty="Эндодонтист", clinical_summary="Обработка каналов 3.6")
+
+        class MockBot:
+            async def send_message(self, *args, **kwargs):
+                return MagicMock()
+
+        async def fake_llm(prompt, ctx, timeout=30.0):
+            if ctx.get("kind") == "pm_ping_triage":
+                return _DummyLlmResp(json.dumps({
+                    "is_dispute_or_gold": True,
+                    "mode": "highlight",
+                    "topic": "Совершенно новая тема: обтурация силером BioRoot",
+                    "dispute_summary": "Выбор силера при перелечивании.",
+                    "root_msg_id": 9001,
+                    "participant_ids": [111, 112],
+                    "specialty_tags": ["эндодонтия"],
+                }, ensure_ascii=False)), None
+            return _DummyLlmResp("Коллеги в чате разбирают обтурацию BioRoot при перелечивании 4.6."), None
+
+        with patch("group_pm_linker.generate_gemini_text_async", side_effect=fake_llm), \
+             patch("assistant.is_ping_quiet_hours", return_value=False), \
+             patch("assistant.get_msk_now", return_value=now_msk):
+            res_blocked = await evaluate_and_send_dispute_and_highlight_pings(MockBot(), now=now_msk)
+            self.assertEqual(res_blocked["highlight_recipients"], [])
+
+            # После 9 часов (>=8ч) волна снова разрешена
+            _DISPUTE_THREAD_CACHE.clear()
+            later_msk = now_msk + timedelta(hours=7)
+            await database.save_message(9011, 111, "Д-р А", None, "Свежий кейс по BOPT коронкам", (later_msk - timedelta(minutes=20)).replace(tzinfo=timezone(timedelta(hours=3))))
+            await database.save_message(9012, 112, "Д-р Б", None, "Какие боры берёте для финиша уступа?", (later_msk - timedelta(minutes=10)).replace(tzinfo=timezone(timedelta(hours=3))), reply_to_msg_id=9011)
+            await database.save_message(9013, 111, "Д-р А", None, "Красный пламевидный алмазный бор.", (later_msk - timedelta(minutes=5)).replace(tzinfo=timezone(timedelta(hours=3))), reply_to_msg_id=9012)
+            res_allowed = await evaluate_and_send_dispute_and_highlight_pings(MockBot(), now=later_msk)
+            self.assertTrue(len(res_allowed["highlight_recipients"]) >= 1)
 
 
 if __name__ == "__main__":
