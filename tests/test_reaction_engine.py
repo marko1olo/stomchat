@@ -277,8 +277,6 @@ class TestBatchReactionEngine(unittest.TestCase):
                     timestamp=100.0, event=MagicMock(),
                 )
             ]
-            started = asyncio.Event()
-
             def slow_eval(*args, **kwargs):
                 import time
                 time.sleep(2.0)
@@ -289,7 +287,6 @@ class TestBatchReactionEngine(unittest.TestCase):
                 task = asyncio.create_task(reaction_engine.flush_chat_batch(cid))
                 while cid not in reaction_engine._CHATS_BEING_FLUSHED:
                     await asyncio.sleep(0.01)
-                started.set()
                 lock = reaction_engine._get_lock(cid)
                 async with lock:
                     task.cancel()
