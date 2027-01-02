@@ -401,7 +401,7 @@ async def find_immediate_preceding_question(
 async def run_inflight_followup_triage(
     original_query: str,
     followups: List[Dict[str, Any]],
-    bot_name: str = "EndoChat",
+    bot_name: str = "StomChat",
     generate_gemini_fn: Optional[Any] = None,
     has_media: bool = False,
 ) -> Dict[str, Any]:
