@@ -679,6 +679,7 @@ async def generate_lifeline_response(
     media_desc: Optional[str] = None,
     llm_caller: Optional[Callable] = None,
     status_out: Optional[dict] = None,
+    reference: str = "",
 ) -> Optional[str]:
     """
     Генерирует теплое, коллегиальное, практическое сообщение первого ответа.
@@ -740,7 +741,12 @@ NOT_CLINICAL_CASE
         if res_text and res_text[0].islower():
             res_text = res_text[0].upper() + res_text[1:]
 
-        from assistant import _has_toxic_practice, clean_html_formatting, check_response_quality
+        from assistant import (
+            _has_toxic_practice,
+            clean_html_formatting,
+            check_response_quality,
+            detect_turn_language,
+        )
         if _has_toxic_practice(res_text):
             logger.error("🛑 Lifeline model generated toxic practice taboo. Suppressing reply.")
             if status_out is not None:
@@ -761,18 +767,31 @@ NOT_CLINICAL_CASE
                 status_out["reason"] = "llm_error"
             return None
 
+        target_lang = detect_turn_language(
+            question_text or "",
+            recent_user_turns=[str(media_desc)] if media_desc else None,
+        )
         val_ctx = [f"Врач: {question_text}"]
         if media_desc:
-            val_ctx.append(f"[Прикреплен снимок / данные визуализации: {str(media_desc)[:1500]}]")
+            val_ctx.append(f"[Прикреплен снимок / данные визуализации: {str(media_desc)[:4000]}]")
         try:
-            v_ok, v_reason = await check_response_quality(val_ctx, res_text, invited=False)
+            v_ok, v_reason = await check_response_quality(
+                val_ctx,
+                res_text,
+                invited=False,
+                reference=str(reference or "").strip(),
+                target_lang=target_lang,
+            )
             if not v_ok:
                 logger.warning("🛑 Lifeline rejected by validator: %s", v_reason)
                 if status_out is not None:
                     status_out["reason"] = "validator_rejected"
                 return None
         except Exception as val_err:
-            logger.debug("check_response_quality failed in lifeline (fail-open for transport): %s", val_err)
+            logger.warning("🛑 check_response_quality failed in lifeline (fail-closed): %s", val_err)
+            if status_out is not None:
+                status_out["reason"] = "validator_error"
+            return None
 
         if status_out is not None:
             status_out["reason"] = "ok"

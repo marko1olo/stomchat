@@ -624,7 +624,7 @@ async def process_group_message_for_pm_pings(bot_client, event) -> Optional[Dict
         msg_dt = getattr(msg, "date", None)
         if isinstance(msg_dt, datetime):
             dt_utc = msg_dt.astimezone(timezone.utc).replace(tzinfo=None) if msg_dt.tzinfo is not None else msg_dt
-            if (datetime.utcnow() - dt_utc).total_seconds() > 24 * 3600:
+            if (datetime.now(timezone.utc).replace(tzinfo=None) - dt_utc).total_seconds() > 24 * 3600:
                 logger.info("Group-to-PM ping skipped: stale offline message msg_id=%s (>24h).", msg_id)
                 return None
 

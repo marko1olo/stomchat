@@ -514,5 +514,32 @@ class TestInFlightFollowupTriageRedTeam(unittest.IsolatedAsyncioTestCase):
         self.assertIn("preserve", captured_dec["action"]["criteria"]["SUPPLEMENT"].lower())
         self.assertIn("не 'replace'", captured_llm["prompt"].lower())
 
+    async def test_triage_bare_acks_skip_llm_but_clinical_negation_runs_triage(self):
+        """Bare acks/greetings/emoji skip Decisions & LLM (0 calls); clinical 'нет, аллергия...' still runs triage."""
+        dec_mock = AsyncMock(return_value=({"action": {"choice": "SUPPLEMENT", "confidence": 0.9}}, None))
+        llm_mock = AsyncMock(return_value=(MagicMock(text='{"action":"SUPPLEMENT","merged_query":"m","reason":"r"}'), None))
+
+        with patch("gemini_client.create_decision_async", new=dec_mock):
+            for ack in ("ок", "ок.", "дякую!", "👍", "Окей?", "ні", "❤️"):
+                res = await run_inflight_followup_triage(
+                    original_query="Протокол анестезии при 36",
+                    followups=[{"msg_id": 920, "text": ack, "has_media": False}],
+                    bot_name="StomChat",
+                    generate_gemini_fn=llm_mock,
+                )
+                self.assertEqual(res["action"], "WAIT_FOR_ANSWER", f"Expected WAIT_FOR_ANSWER for {ack!r}")
+                self.assertEqual(res["merged_query"], "Протокол анестезии при 36")
+            self.assertEqual(dec_mock.await_count, 0)
+            self.assertEqual(llm_mock.await_count, 0)
+
+            res_clin = await run_inflight_followup_triage(
+                original_query="Протокол анестезии при 36",
+                followups=[{"msg_id": 921, "text": "нет, аллергия на пенициллин", "has_media": False}],
+                bot_name="StomChat",
+                generate_gemini_fn=llm_mock,
+            )
+            self.assertEqual(res_clin["action"], "SUPPLEMENT")
+            self.assertEqual(dec_mock.await_count, 1)
+
 if __name__ == "__main__":
     unittest.main()
